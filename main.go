@@ -268,9 +268,8 @@ func handlePullRequest(body []byte) {
 }
 
 func main() {
-	envErr := godotenv.Load()
-	if envErr != nil {
-		log.Fatal("Error loading .env file")
+	if err := godotenv.Load(); err != nil {
+		log.Println("No .env file found, using system environment variables")
 	}
 	token := os.Getenv("TELEGRAM_TOKEN")
 	chatIDStr := os.Getenv("TELEGRAM_CHAT_ID")
