@@ -103,11 +103,11 @@ func verifySignature(secret, signature string, body []byte) bool {
 	return hmac.Equal([]byte(expected), []byte(signature))
 }
 
-func sendMessage(text string) {
+func sendMessage(chatID int64, topicID int, text string) {
 	disabled := true
 
 	params := &bot.SendMessageParams{
-		ChatID:    telegramChatID,
+		ChatID:    chatID,
 		Text:      text,
 		ParseMode: "MarkdownV2",
 		LinkPreviewOptions: &models.LinkPreviewOptions{
@@ -115,8 +115,8 @@ func sendMessage(text string) {
 		},
 	}
 
-	if telegramTopicID != 0 {
-		params.MessageThreadID = telegramTopicID
+	if topicID != 0 {
+		params.MessageThreadID = topicID
 	}
 
 	if _, err := tgBot.SendMessage(context.Background(), params); err != nil {
@@ -158,16 +158,39 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	chatID := telegramChatID
+	topicID := telegramTopicID
+
+	if qChatID := r.URL.Query().Get("chat_id"); qChatID != "" {
+		if _, err := fmt.Sscanf(qChatID, "%d", &chatID); err != nil {
+			log.Printf("Invalid chat_id in query parameter: %v", err)
+			http.Error(w, "Invalid chat_id", http.StatusBadRequest)
+			return
+		}
+	}
+
+	qTopicID := r.URL.Query().Get("topic_id")
+	if qTopicID == "" {
+		qTopicID = r.URL.Query().Get("thread_id")
+	}
+	if qTopicID != "" {
+		if _, err := fmt.Sscanf(qTopicID, "%d", &topicID); err != nil {
+			log.Printf("Invalid topic_id/thread_id in query parameter: %v", err)
+			http.Error(w, "Invalid topic_id", http.StatusBadRequest)
+			return
+		}
+	}
+
 	eventType := r.Header.Get("X-GitHub-Event")
 
 	log.Printf("Received event: %s", eventType)
 
 	switch eventType {
 	case "push":
-		handlePush(body)
+		handlePush(chatID, topicID, body)
 
 	case "pull_request":
-		handlePullRequest(body)
+		handlePullRequest(chatID, topicID, body)
 
 	default:
 		log.Printf("Ignoring unhandled event type: %s", eventType)
@@ -176,7 +199,7 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func handlePush(body []byte) {
+func handlePush(chatID int64, topicID int, body []byte) {
 	var event PushEvent
 
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -199,28 +222,32 @@ func handlePush(body []byte) {
 			shortID = shortID[:7]
 		}
 
+		escapedMsg := escapeMarkdown(commit.Message)
+		quotedMsg := strings.ReplaceAll(escapedMsg, "\n", "\n> ")
+
 		msg := fmt.Sprintf(
-			"*New Commit* %s\n"+
-				"*Repo:* `%s`\n"+
-				"*Branch:* `%s`\n"+
-				"*Commit:* `%s`\n"+
-				"*Author:* %s\n"+
-				"*Message:* %s\n"+
-				"[View Commit](%s)",
+			"> *New Commit* %s\n"+
+				"> *Repo:* `%s`\n"+
+				"> *Branch:* `%s`\n"+
+				"> *Commit:* `%s`\n"+
+				"> *Author:* %s\n"+
+				"> *Message:* %s\n"+
+				">\n"+
+				"> [View Commit](%s)",
 			escapeMarkdown(label),
 			escapeMarkdown(event.Repository.FullName),
 			escapeMarkdown(branch),
 			escapeMarkdown(shortID),
 			escapeMarkdown(commit.Author.Name),
-			escapeMarkdown(commit.Message),
+			quotedMsg,
 			commit.URL,
 		)
 
-		sendMessage(msg)
+		sendMessage(chatID, topicID, msg)
 	}
 }
 
-func handlePullRequest(body []byte) {
+func handlePullRequest(chatID int64, topicID int, body []byte) {
 	var event PullRequestEvent
 
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -248,23 +275,27 @@ func handlePullRequest(body []byte) {
 		return
 	}
 
+	escapedTitle := escapeMarkdown(pr.Title)
+	quotedTitle := strings.ReplaceAll(escapedTitle, "\n", "\n> ")
+
 	msg := fmt.Sprintf(
-		"%s\n"+
-			"*Repo:* `%s`\n"+
-			"*From:* `%s` → `%s`\n"+
-			"*Author:* %s\n"+
-			"*Title:* %s\n"+
-			"[View PR](%s)",
+		"> %s\n"+
+			"> *Repo:* `%s`\n"+
+			"> *From:* `%s` → `%s`\n"+
+			"> *Author:* %s\n"+
+			"> *Title:* %s\n"+
+			">\n"+
+			"> [View PR](%s)",
 		header,
 		escapeMarkdown(repo),
 		escapeMarkdown(pr.Head.Ref),
 		escapeMarkdown(pr.Base.Ref),
 		escapeMarkdown(pr.User.Login),
-		escapeMarkdown(pr.Title),
+		quotedTitle,
 		pr.HTMLURL,
 	)
 
-	sendMessage(msg)
+	sendMessage(chatID, topicID, msg)
 }
 
 func main() {
